@@ -83,6 +83,8 @@ Testing a Steam join needs the Steam client: the rich presence path only happens
 
 ## Status
 
-Version 0.3.0, played against game 0.34.5. The join paths were developed and verified in play against 0.34.1, a running game and a cold launch through the Steam client both included. The 0.34.5 browser work (unreachable listing, copy repair, markers, card refresh, full-server join) is built against the new binaries and needs a play test.
+Version 0.3.1, played against game 0.35.2. The join paths were developed and verified in play against 0.34.1, a running game and a cold launch through the Steam client both included. The browser work runs against the 0.35.2 binaries.
+
+0.3.1 is a compatibility release for game 0.35 (Unity 6). `ServerLobbyInstance.SetPingResult` is gone; the mark now clears on the card's own `OnDemandPingQuery.ServerResponded`, and the ping blanking reads the new `hasPingSample`. `SteamLobby.OnLobbyDataUpdated` is a `SafeEvent`, the menu scene names moved onto the `MapLoader` instance, `ServerLobbyInstance` takes no constructor argument, and the sync marker also shows while the card's own ping query is out.
 
 The code was split byte for byte out of Map Mouse Select 0.3.0, where the join half of it was developed.

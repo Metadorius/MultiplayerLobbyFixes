@@ -14,6 +14,38 @@ using UnityEngine.SceneManagement;
 namespace MultiplayerLobbyFixes
 {
     /// <summary>
+    /// The menu scene names, which MapLoader carries as instance fields since 0.35. They are copied off the loader
+    /// when it enables: reading its singleton before the game has preloaded it logs an error every time.
+    /// </summary>
+    internal static class MenuScenes
+    {
+        internal static string MainMenu { get; private set; }
+
+        internal static string MultiplayerMenu { get; private set; }
+
+        internal static void Take(MapLoader loader)
+        {
+            if (loader == null)
+            {
+                return;
+            }
+
+            MainMenu = loader.MainMenu;
+            MultiplayerMenu = loader.MultiplayerMenu;
+        }
+    }
+
+    [HarmonyPatch(typeof(MapLoader), "OnEnable")]
+    internal static class MapLoaderSceneNamesPatch
+    {
+        [HarmonyPostfix]
+        private static void Postfix(MapLoader __instance)
+        {
+            MenuScenes.Take(__instance);
+        }
+    }
+
+    /// <summary>
     /// Keeps the browser usable when Steam's master list knows about a server this machine cannot query, and keeps
     /// the copies it hands over honest.
     ///
@@ -34,14 +66,8 @@ namespace MultiplayerLobbyFixes
         /// <summary>Steam's way of saying it got no ping from a server, seen on every copy that came with a failure.</summary>
         private const int PingPlaceholder = 2000;
 
-        /// <summary>Fields read through reflection, resolved once.</summary>
-        private static readonly FieldInfo AnnounceField = AccessTools.Field(typeof(SteamLobby), "OnLobbyDataUpdated");
-
         /// <summary>The browser's own dictionary of known lobbies, keyed by the server's Steam ID.</summary>
         private static readonly FieldInfo LobbiesField = AccessTools.Field(typeof(SteamLobby), "_lobbyData");
-
-        /// <summary>The map list a server entry is built with, which is how its tags become a map name.</summary>
-        internal static readonly FieldInfo MapLoaderField = AccessTools.Field(typeof(SteamLobby), "mapLoader");
 
         /// <summary>The last player counts a server gave, by server.</summary>
         private static readonly Dictionary<ulong, Counts> LastCounts = new Dictionary<ulong, Counts>();
@@ -444,16 +470,12 @@ namespace MultiplayerLobbyFixes
         /// </summary>
         internal static void Announce(SteamLobby manager, LobbyInstance lobby)
         {
-            if (manager == null || lobby == null || AnnounceField == null)
+            if (manager == null || lobby == null || manager.OnLobbyDataUpdated == null)
             {
                 return;
             }
 
-            var updated = AnnounceField.GetValue(manager) as Action<LobbyInstance>;
-            if (updated != null)
-            {
-                updated(lobby);
-            }
+            manager.OnLobbyDataUpdated.Invoke(lobby);
         }
 
         internal static void Report(ServerLobbyInstance lobby, string why)
@@ -470,16 +492,10 @@ namespace MultiplayerLobbyFixes
                 : null;
         }
 
-        /// <summary>
-        /// A fresh entry for a server the game has no entry for, built the way the game builds one: with the map
-        /// list, which is what turns the map id in the server's tags into a map name.
-        /// </summary>
-        internal static ServerLobbyInstance NewEntry(SteamLobby manager)
+        /// <summary>A fresh entry for a server the game has no entry for.</summary>
+        internal static ServerLobbyInstance NewEntry()
         {
-            var loader = manager != null && MapLoaderField != null
-                ? MapLoaderField.GetValue(manager) as MapLoader
-                : null;
-            return new ServerLobbyInstance(loader);
+            return new ServerLobbyInstance();
         }
     }
 
@@ -613,7 +629,7 @@ namespace MultiplayerLobbyFixes
             LobbyInstance cached;
             if (!lobbies.TryGetValue(id, out cached))
             {
-                cached = ServerBrowser.NewEntry(manager);
+                cached = ServerBrowser.NewEntry();
                 lobbies.Add(id, cached);
             }
 
@@ -755,7 +771,7 @@ namespace MultiplayerLobbyFixes
             LobbyInstance cached;
             if (!lobbies.TryGetValue(details.m_steamID, out cached))
             {
-                cached = ServerBrowser.NewEntry(manager);
+                cached = ServerBrowser.NewEntry();
                 lobbies.Add(details.m_steamID, cached);
             }
 
@@ -883,23 +899,17 @@ namespace MultiplayerLobbyFixes
 
     /// <summary>
     /// Blanks the ping column of a server this machine could not query and never measured before, instead of
-    /// showing the copy's placeholder. A number this machine measured earlier stands, and so does one the game
-    /// measured itself: the row keeps everything it had and only gains the warning triangle.
+    /// showing the copy's placeholder. A number this machine measured earlier stands: the row keeps everything it
+    /// had and only gains the warning triangle. The loader's own ping sample is not consulted, since since 0.35 it
+    /// takes the copy's placeholder as a sample too.
     /// </summary>
     [HarmonyPatch(typeof(ServerLobbyInstance), nameof(ServerLobbyInstance.CalculatePing))]
     internal static class ServerPingPatch
     {
-        private static readonly FieldInfo RealPingField = AccessTools.Field(typeof(ServerLobbyInstance), "hasRealPing");
-
         [HarmonyPostfix]
         private static void Postfix(ServerLobbyInstance __instance, ref int? __result)
         {
             if (!ServerBrowser.IsUnreachable(__instance))
-            {
-                return;
-            }
-
-            if (RealPingField != null && (bool)RealPingField.GetValue(__instance))
             {
                 return;
             }
@@ -915,20 +925,40 @@ namespace MultiplayerLobbyFixes
 
     /// <summary>
     /// Takes the mark off a server the game measured a ping for. The details window asks one every ten seconds,
-    /// and an answer means the server is up whatever the master list's probe said.
+    /// and an answer means the server is up whatever the master list's probe said. Only the on-demand answer
+    /// counts: the same sample method also runs for every copy SetDetails takes, repaired or not.
     /// </summary>
-    [HarmonyPatch(typeof(ServerLobbyInstance), nameof(ServerLobbyInstance.SetPingResult))]
+    [HarmonyPatch]
     internal static class ServerPingResultPatch
     {
-        [HarmonyPostfix]
-        private static void Postfix(ServerLobbyInstance __instance, int ping)
+        private static readonly Type QueryType = AccessTools.Inner(typeof(SteamLobby), "OnDemandPingQuery");
+
+        private static readonly FieldInfo LobbyField =
+            QueryType != null ? AccessTools.Field(QueryType, "lobby") : null;
+
+        [HarmonyTargetMethod]
+        private static MethodBase Target()
         {
-            if (!ServerBrowser.PingLooksMeasured(ping))
+            return QueryType != null ? AccessTools.Method(QueryType, "ServerResponded") : null;
+        }
+
+        [HarmonyPostfix]
+        private static void Postfix(object __instance, gameserveritem_t server)
+        {
+            if (!ServerBrowser.PingLooksMeasured(server.m_nPing))
             {
                 return;
             }
 
-            var id = ServerBrowser.IdOf(__instance);
+            var lobby = LobbyField != null && __instance != null
+                ? LobbyField.GetValue(__instance) as ServerLobbyInstance
+                : null;
+            if (lobby == null)
+            {
+                return;
+            }
+
+            var id = ServerBrowser.IdOf(lobby);
             if (id.IsValid() && ServerBrowser.Unreachable.Remove(id.m_SteamID))
             {
                 Plugin.Verbose("A server this machine could not reach answered a ping, so its mark is off.");
@@ -1085,7 +1115,7 @@ namespace MultiplayerLobbyFixes
             }
 
             var scene = SceneManager.GetActiveScene().path;
-            if (SteamLobby.instance == null || (scene != MapLoader.MainMenu && scene != MapLoader.MultiplayerMenu))
+            if (SteamLobby.instance == null || (scene != MenuScenes.MainMenu && scene != MenuScenes.MultiplayerMenu))
             {
                 return;
             }
@@ -1341,7 +1371,7 @@ namespace MultiplayerLobbyFixes
 
                 JoinTracePatch.AttemptedAt = -1f;
 
-                if (SceneManager.GetActiveScene().path != MapLoader.MultiplayerMenu)
+                if (SceneManager.GetActiveScene().path != MenuScenes.MultiplayerMenu)
                 {
                     // A join from anywhere but the browser itself, where the game shows the reason already.
                     JoinLobbyOverlay.Open(JoinProgress.GetFailReason(disconnectReason));
@@ -1401,7 +1431,7 @@ namespace MultiplayerLobbyFixes
             // The game's own launch joins wait for the menu, and Steam has to be up before a request can go out:
             // one asked for any earlier throws out of the request and leaves the overlay on "Finding server...".
             if (SteamLobby.instance == null || !SteamManager.ClientInitialized
-                || SceneManager.GetActiveScene().path != MapLoader.MainMenu)
+                || SceneManager.GetActiveScene().path != MenuScenes.MainMenu)
             {
                 return;
             }

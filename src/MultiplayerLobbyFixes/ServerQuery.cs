@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using NuclearOption.Networking.Lobbies;
 using Steamworks;
@@ -51,11 +53,66 @@ namespace MultiplayerLobbyFixes
         /// <summary>The asks that are out, by server, which is also what the markers read.</summary>
         private static readonly Dictionary<ulong, AskState> Asking = new Dictionary<ulong, AskState>();
 
-        /// <summary>Whether a single-server ask is out for this server, which is what its row shows.</summary>
+        /// <summary>The game's own in-flight on-demand queries, read so its card ping shows the marker too.</summary>
+        private static readonly FieldInfo ActiveQueriesField =
+            AccessTools.Field(typeof(SteamLobby), "activeOnDemandQueries");
+
+        private static readonly Type PingQueryType = AccessTools.Inner(typeof(SteamLobby), "OnDemandPingQuery");
+
+        private static readonly FieldInfo QueryLobbyField =
+            PingQueryType != null ? AccessTools.Field(PingQueryType, "lobby") : null;
+
+        /// <summary>
+        /// Whether a query for this server is out, either this mod's master list ask or the game's own card ping.
+        /// The card runs its ping every ten seconds and shows no sign of it, so the row and the card would
+        /// otherwise show the server as settled while a query is on its way.
+        /// </summary>
         internal static bool IsAsking(ServerLobbyInstance lobby)
         {
             var id = ServerBrowser.IdOf(lobby);
-            return id.IsValid() && Asking.ContainsKey(id.m_SteamID);
+            if (!id.IsValid())
+            {
+                return false;
+            }
+
+            return Asking.ContainsKey(id.m_SteamID) || IsGameAsking(lobby, id);
+        }
+
+        private static bool IsGameAsking(ServerLobbyInstance lobby, CSteamID id)
+        {
+            var manager = SteamLobby.instance;
+            if (manager == null || ActiveQueriesField == null || QueryLobbyField == null)
+            {
+                return false;
+            }
+
+            var queries = ActiveQueriesField.GetValue(manager) as IList;
+            if (queries == null)
+            {
+                return false;
+            }
+
+            foreach (var query in queries)
+            {
+                if (query == null || query.GetType() != PingQueryType)
+                {
+                    continue;
+                }
+
+                var target = QueryLobbyField.GetValue(query) as ServerLobbyInstance;
+                if (ReferenceEquals(target, lobby))
+                {
+                    return true;
+                }
+
+                var targetId = ServerBrowser.IdOf(target);
+                if (targetId.IsValid() && targetId.m_SteamID == id.m_SteamID)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

@@ -6,6 +6,7 @@ using BepInEx.Logging;
 using HarmonyLib;
 using NuclearOption.Networking;
 using NuclearOption.Networking.Lobbies;
+using NuclearOption.SceneLoading;
 
 namespace MultiplayerLobbyFixes
 {
@@ -16,7 +17,7 @@ namespace MultiplayerLobbyFixes
         public const string PluginName = "Multiplayer Lobby Fixes";
 
         /// <summary>Lives in three places: this constant, &lt;Version&gt; in the csproj, and version in meta.json.</summary>
-        public const string PluginVersion = "0.3.0";
+        public const string PluginVersion = "0.3.1";
 
         internal static ManualLogSource Log { get; private set; }
 
@@ -129,6 +130,7 @@ namespace MultiplayerLobbyFixes
         {
             var requestType = AccessTools.Inner(typeof(SteamLobby), "ServerListRequest");
             var queryType = AccessTools.Inner(typeof(SteamLobby), "SearchQuery");
+            var pingQueryType = AccessTools.Inner(typeof(SteamLobby), "OnDemandPingQuery");
 
             Log.LogInfo(
                 "Patches: list failure=" + PatchInfo(AccessTools.Method(requestType, "OnServerFailedToRespond"))
@@ -138,8 +140,9 @@ namespace MultiplayerLobbyFixes
                     typeof(ServerLobbyInstance), nameof(ServerLobbyInstance.SetDetails)))
                 + ", ping cell=" + PatchInfo(AccessTools.Method(
                     typeof(ServerLobbyInstance), nameof(ServerLobbyInstance.CalculatePing)))
-                + ", ping answer=" + PatchInfo(AccessTools.Method(
-                    typeof(ServerLobbyInstance), nameof(ServerLobbyInstance.SetPingResult)))
+                + ", ping answer=" + PatchInfo(
+                    pingQueryType != null ? AccessTools.Method(pingQueryType, "ServerResponded") : null)
+                + ", menu scenes=" + PatchInfo(AccessTools.Method(typeof(MapLoader), "OnEnable"))
                 + ", name=" + PatchInfo(AccessTools.Method(typeof(ServerLobbyInstance), "get_LobbyName"))
                 + ", row ping=" + PatchInfo(AccessTools.Method(typeof(LobbyListItem), "SetPingTextAndColor"))
                 + ", row show=" + PatchInfo(AccessTools.Method(typeof(LobbyListItem), nameof(LobbyListItem.Show)))
